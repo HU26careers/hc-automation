@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-Quick test runner: reads the source doc via Google Drive MCP credentials
-OR accepts piped/pasted content, then calls Claude and prints the reflection.
+Quick test runner for the reflection pipeline.
+
 Usage:
-    python3 run_test.py                    # needs token.json + ANTHROPIC_API_KEY
-    python3 run_test.py --demo             # uses built-in sample text
+    python3 run_test.py          # reads the real Google Doc, applies date filtering, calls Claude
+    python3 run_test.py --demo   # uses built-in sample text (no Google credentials needed)
+
+In both cases no Google Doc is created — output is printed to the terminal only.
 """
 
 import os
@@ -34,34 +36,34 @@ SYSTEM_PROMPT = (
     "Content Bank for Instagram, Content Bank for LinkedIn)."
 )
 
-DEMO_TEXT = """
+# Sample entries with MM.DD headers matching the source doc format
+DEMO_TEXT = """05.19
 This week felt like a turning point. I had a client session where she broke down crying because
 she finally admitted she'd been saying yes to a job she hated for three years just to feel stable.
-And I sat with her and I said: "What if the thing you're most afraid to want is actually the most
-reasonable thing to want?" And something clicked. She laughed, and then cried again.
+I said: "What if the thing you're most afraid to want is actually the most reasonable thing to want?"
+Something clicked. She laughed, and then cried again.
 
 I've been thinking about New Era a lot. I want it to feel like a container where women give
-themselves permission in a group — like the magic of not being alone in the wanting. I keep
-coming back to this idea: what if ambition wasn't shameful? What if we treated desire like data?
+themselves permission in a group — like the magic of not being alone in the wanting. What if
+ambition wasn't shameful? What if we treated desire like data?
 
+05.21
 For the podcast, I want to do an episode called "Is it crazy to want MORE when you already have enough?"
-I feel like there's so much shame around not being grateful. But gratitude and desire can coexist.
+There's so much shame around not being grateful. But gratitude and desire can coexist.
 
-I also had an idea about a post: what if I shared the story of the client (anonymized) — like,
-the moment someone realizes they've been shrinking themselves for approval? That moment when
-they realize the cage door was open the whole time?
+I had an idea for a post: the moment a client realizes they've been shrinking themselves for
+approval. That moment when they realize the cage door was open the whole time.
 
-I've been living in Japan for years now and sometimes I think about how moving here was the bravest
-thing I ever did. And yet most people told me I was crazy. So maybe crazy is just a word people use
-when they can't imagine doing what you're doing.
+I've been in Japan for years and moving here was the bravest thing I ever did. Most people told
+me I was crazy. So maybe crazy is just a word people use when they can't imagine doing what you're doing.
 
-Women Founders Club — I want to design a session around pricing yourself right. So many of the
-women I talk to underprice because they're scared of being "too much." What if we practiced
-literally saying the number out loud until it stopped feeling weird?
+Women Founders Club — I want to design a session around pricing yourself right. So many women
+I talk to underprice because they're scared of being "too much." What if we practiced literally
+saying the number out loud until it stopped feeling weird?
 """
 
 
-def generate_reflection(doc_text: str, api_key: str) -> str:
+def _generate_direct(doc_text: str, api_key: str) -> str:
     import anthropic
 
     client = anthropic.Anthropic(api_key=api_key)
@@ -83,32 +85,29 @@ def main():
         sys.exit(1)
 
     if demo_mode:
-        print("Using demo text (--demo mode) …\n")
-        doc_text = DEMO_TEXT.strip()
+        print("─" * 62)
+        print("DEMO MODE — built-in sample text, no Google credentials needed.")
+        print("─" * 62 + "\n")
+        print("Calling Claude for reflection …\n")
+        reflection = _generate_direct(DEMO_TEXT.strip(), api_key)
+        print("=" * 62)
+        print("DEMO REFLECTION OUTPUT")
+        print("=" * 62)
+        print(reflection)
+        print("=" * 62)
+        print("\nTest complete. No Google Doc was created.")
     else:
-        # Try loading via full pipeline
+        # Full dry run: reads real doc, applies date filtering, calls Claude — no Doc created
+        print("Running full pipeline dry run (reads real Google Doc, no Doc created) …\n")
         try:
-            from reflection_job import get_credentials, read_source_doc
-            from googleapiclient.discovery import build
+            from reflection_job import run
+        except ImportError as e:
+            print(f"ERROR: Could not import reflection_job: {e}")
+            sys.exit(1)
+        run(dry_run=True)
 
-            creds = get_credentials()
-            docs_service = build("docs", "v1", credentials=creds)
-            doc_text = read_source_doc(docs_service)
-        except FileNotFoundError as e:
-            print(f"Google auth not set up yet ({e})")
-            print("Re-running in demo mode instead ...\n")
-            doc_text = DEMO_TEXT.strip()
-
-    print("Calling Claude for reflection …\n")
-    reflection = generate_reflection(doc_text, api_key)
-
-    print("=" * 62)
-    print("TEST REFLECTION OUTPUT")
-    print("=" * 62)
-    print(reflection)
-    print("=" * 62)
-    print("\nTest complete. No Google Doc was created.")
-    print("Run `python3 reflection_job.py` for the full pipeline (creates the Doc).")
+    print("\nTo run the full pipeline and create the Google Doc:")
+    print("    python3 reflection_job.py")
 
 
 if __name__ == "__main__":

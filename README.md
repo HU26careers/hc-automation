@@ -38,11 +38,23 @@ This opens a browser window (or shows a URL to visit on headless servers).
 After you approve access, `token.json` is saved and all future runs use it automatically.
 
 ### 4. Run a test
+
+**Quick test (no Google credentials needed — uses built-in sample text):**
+```bash
+python3 run_test.py --demo
+```
+
+**Full dry run (reads real Google Doc, applies date filtering, calls Claude — no Doc created):**
+```bash
+python3 run_test.py
+```
+
+**Full pipeline (creates the Google Doc in Drive):**
 ```bash
 python3 reflection_job.py
 ```
 
-Add `--dry-run` to see the reflection without creating a Google Doc:
+Add `--dry-run` to preview without saving:
 ```bash
 python3 reflection_job.py --dry-run
 ```
@@ -63,7 +75,8 @@ bash cron_setup.sh --remove
 
 | File | Purpose |
 |------|---------|
-| `reflection_job.py` | Main job — runs the full pipeline |
+| `reflection_job.py` | Main job — reads doc, filters entries, generates & saves reflection |
+| `run_test.py` | Test runner — dry run with `--demo` flag or real pipeline |
 | `setup_oauth.py` | One-time Google OAuth setup |
 | `cron_setup.sh` | Installs / removes the cron job |
 | `requirements.txt` | Python dependencies |

@@ -8,6 +8,7 @@ Schedule: Tuesday & Friday at 07:00 JST (Mon & Thu at 22:00 UTC)
 """
 
 import os
+import re
 import sys
 import datetime
 import logging
@@ -61,6 +62,9 @@ SYSTEM_PROMPT = (
 BASE_DIR = Path(__file__).parent
 TOKEN_PATH = BASE_DIR / "token.json"
 CREDENTIALS_PATH = BASE_DIR / "credentials.json"
+
+# Matches date headers of the form MM.DD at the start of a line (e.g. "05.21")
+_DATE_HEADER_RE = re.compile(r"(?m)^(\d{2})\.(\d{2})\b")
 
 # ── Google Auth ──────────────────────────────────────────────────────────────
 
@@ -122,6 +126,111 @@ def read_source_doc(docs_service) -> str:
     return text
 
 
+# ── Date filtering ───────────────────────────────────────────────────────────
+
+
+def find_last_reflection_date(drive_service) -> datetime.date | None:
+    """Return the date of the most recent saved reflection doc, or None."""
+    log.info("Checking for previous reflections in folder %s …", TARGET_FOLDER_ID)
+    query = (
+        f"'{TARGET_FOLDER_ID}' in parents "
+        "and name contains 'Reflection — ' "
+        "and mimeType = 'application/vnd.google-apps.document' "
+        "and trashed = false"
+    )
+    response = drive_service.files().list(
+        q=query,
+        fields="files(id, name)",
+        orderBy="name desc",
+        pageSize=20,
+    ).execute()
+
+    files = response.get("files", [])
+    if not files:
+        log.info("No previous reflections found — will process all entries.")
+        return None
+
+    latest_date: datetime.date | None = None
+    for f in files:
+        name = f["name"]
+        date_str = name.removeprefix("Reflection — ").strip()
+        for fmt in ("%B %d, %Y", "%B %d %Y", "%Y-%m-%d"):
+            try:
+                d = datetime.datetime.strptime(date_str, fmt).date()
+                if latest_date is None or d > latest_date:
+                    latest_date = d
+                break
+            except ValueError:
+                continue
+
+    if latest_date:
+        log.info("Most recent reflection date: %s", latest_date)
+    else:
+        log.warning(
+            "Could not parse dates from reflection titles: %s",
+            [f["name"] for f in files],
+        )
+    return latest_date
+
+
+def _guess_year(month: int, day: int, today: datetime.date) -> int:
+    """Pick the most recent year for which MM/DD is not more than 3 days in the future."""
+    for year in (today.year, today.year - 1):
+        try:
+            if datetime.date(year, month, day) <= today + datetime.timedelta(days=3):
+                return year
+        except ValueError:
+            continue
+    return today.year
+
+
+def filter_entries_since(
+    full_text: str,
+    cutoff_date: datetime.date | None,
+) -> str:
+    """Return only entries strictly newer than cutoff_date.
+
+    Entry sections are delimited by MM.DD date headers (e.g. "05.21").
+    If cutoff_date is None the full text is returned unchanged.
+    """
+    if cutoff_date is None:
+        return full_text
+
+    headers = list(_DATE_HEADER_RE.finditer(full_text))
+    if not headers:
+        log.warning("No MM.DD date headers found in source doc — returning full text.")
+        return full_text
+
+    today = datetime.date.today()
+    new_sections: list[str] = []
+
+    for i, match in enumerate(headers):
+        month, day = int(match.group(1)), int(match.group(2))
+        start = match.start()
+        end = headers[i + 1].start() if i + 1 < len(headers) else len(full_text)
+
+        try:
+            entry_date = datetime.date(_guess_year(month, day, today), month, day)
+        except ValueError:
+            log.debug("Skipping unparseable header '%s'", match.group(0))
+            continue
+
+        if entry_date > cutoff_date:
+            new_sections.append(full_text[start:end])
+
+    if not new_sections:
+        log.info("No new entries found since %s.", cutoff_date)
+        return ""
+
+    log.info(
+        "Filtered to %d new section(s) since %s (out of %d total).",
+        len(new_sections),
+        cutoff_date,
+        len(headers),
+    )
+    return "".join(new_sections).strip()
+
+
 # ── Anthropic ────────────────────────────────────────────────────────────────
 
 
@@ -164,11 +273,9 @@ def create_reflection_doc(
     """Create a Google Doc with *content*, move it to the target folder. Returns doc id."""
     log.info("Creating Google Doc: '%s' …", title)
 
-    # Create the document
     doc = docs_service.documents().create(body={"title": title}).execute()
     doc_id = doc["documentId"]
 
-    # Write the reflection text
     docs_service.documents().batchUpdate(
         documentId=doc_id,
         body={
@@ -183,7 +290,6 @@ def create_reflection_doc(
         },
     ).execute()
 
-    # Move to target folder (remove from "My Drive" root)
     file_meta = drive_service.files().get(fileId=doc_id, fields="parents").execute()
     previous_parents = ",".join(file_meta.get("parents", []))
 
@@ -208,10 +314,16 @@ def run(dry_run: bool = False):
     docs_service = build("docs", "v1", credentials=creds)
     drive_service = build("drive", "v3", credentials=creds)
 
-    doc_text = read_source_doc(docs_service)
+    last_reflection_date = find_last_reflection_date(drive_service)
+
+    full_text = read_source_doc(docs_service)
+    doc_text = filter_entries_since(full_text, last_reflection_date)
 
     if not doc_text:
-        log.warning("Source doc appears to be empty — aborting.")
+        log.warning(
+            "No new entries since last reflection (%s) — nothing to generate.",
+            last_reflection_date,
+        )
         return
 
     reflection = generate_reflection(doc_text)
