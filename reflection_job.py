@@ -8,10 +8,12 @@ Schedule: Tuesday & Friday at 07:00 JST (Mon & Thu at 22:00 UTC)
 """
 
 import os
+import re
 import sys
 import datetime
 import logging
 from pathlib import Path
+from typing import Optional
 
 from dotenv import load_dotenv
 from google.oauth2.credentials import Credentials
@@ -19,6 +21,7 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 import anthropic
+from entry_filter import filter_entries_since
 
 load_dotenv(Path(__file__).parent / ".env")
 
@@ -33,7 +36,7 @@ log = logging.getLogger(__name__)
 
 SOURCE_DOC_ID = "1yGWRgFkPomxdggV_mhqTDX7yP-roYvFpDJcayFi3gaA"
 TARGET_FOLDER_ID = "18lAWo0sxgKjvs-pPzjxm35tN6Pze-nOg"
-MODEL = "claude-sonnet-4-20250514"
+MODEL = "claude-sonnet-4-6"
 
 SCOPES = [
     "https://www.googleapis.com/auth/documents",
@@ -61,6 +64,8 @@ SYSTEM_PROMPT = (
 BASE_DIR = Path(__file__).parent
 TOKEN_PATH = BASE_DIR / "token.json"
 CREDENTIALS_PATH = BASE_DIR / "credentials.json"
+
+
 
 # ── Google Auth ──────────────────────────────────────────────────────────────
 
@@ -122,6 +127,67 @@ def read_source_doc(docs_service) -> str:
     return text
 
 
+# ── Date filtering ───────────────────────────────────────────────────────────
+# filter_entries_since is imported from entry_filter (no Google-auth dependency)
+
+
+def find_last_reflection_date(drive_service) -> Optional[datetime.date]:
+    """
+    Search TARGET_FOLDER_ID for 'Reflection — …' docs and return
+    the most recent date parsed from the title.
+    Returns None if no previous reflections exist (process everything).
+    """
+    log.info("Searching for previous reflections in folder %s …", TARGET_FOLDER_ID)
+    query = (
+        f"'{TARGET_FOLDER_ID}' in parents "
+        "and mimeType='application/vnd.google-apps.document' "
+        "and name contains 'Reflection' "
+        "and trashed=false"
+    )
+    result = (
+        drive_service.files()
+        .list(
+            q=query,
+            fields="files(name, createdTime)",
+            orderBy="createdTime desc",
+            pageSize=20,
+        )
+        .execute()
+    )
+    files = result.get("files", [])
+
+    # Only keep files whose name starts with "Reflection —"
+    reflection_files = [
+        f for f in files if re.match(r"Reflection\s*[—\-]", f["name"])
+    ]
+
+    if not reflection_files:
+        log.info("No previous reflections found — will process the entire doc.")
+        return None
+
+    latest: Optional[datetime.date] = None
+    for f in reflection_files:
+        m = re.search(r"Reflection\s*[—\-]\s*(.+)$", f["name"])
+        if m:
+            try:
+                d = datetime.datetime.strptime(m.group(1).strip(), "%B %d, %Y").date()
+                if latest is None or d > latest:
+                    latest = d
+                continue
+            except ValueError:
+                pass
+        # Fall back to file creation time
+        ct = f.get("createdTime", "")
+        if ct:
+            d = datetime.datetime.fromisoformat(ct.rstrip("Z")).date()
+            if latest is None or d > latest:
+                latest = d
+
+    if latest:
+        log.info("Most recent reflection date: %s", latest)
+    return latest
+
+
 # ── Anthropic ────────────────────────────────────────────────────────────────
 
 
@@ -145,7 +211,7 @@ def generate_reflection(doc_text: str) -> str:
 
     reflection = message.content[0].text
     log.info(
-        "Reflection generated (%d characters, %s tokens used).",
+        "Reflection generated (%d characters, %d tokens used).",
         len(reflection),
         message.usage.output_tokens,
     )
@@ -164,11 +230,9 @@ def create_reflection_doc(
     """Create a Google Doc with *content*, move it to the target folder. Returns doc id."""
     log.info("Creating Google Doc: '%s' …", title)
 
-    # Create the document
     doc = docs_service.documents().create(body={"title": title}).execute()
     doc_id = doc["documentId"]
 
-    # Write the reflection text
     docs_service.documents().batchUpdate(
         documentId=doc_id,
         body={
@@ -183,7 +247,6 @@ def create_reflection_doc(
         },
     ).execute()
 
-    # Move to target folder (remove from "My Drive" root)
     file_meta = drive_service.files().get(fileId=doc_id, fields="parents").execute()
     previous_parents = ",".join(file_meta.get("parents", []))
 
@@ -208,11 +271,23 @@ def run(dry_run: bool = False):
     docs_service = build("docs", "v1", credentials=creds)
     drive_service = build("drive", "v3", credentials=creds)
 
-    doc_text = read_source_doc(docs_service)
-
-    if not doc_text:
+    full_text = read_source_doc(docs_service)
+    if not full_text:
         log.warning("Source doc appears to be empty — aborting.")
         return
+
+    cutoff = find_last_reflection_date(drive_service)
+    doc_text = filter_entries_since(full_text, cutoff)
+
+    if not doc_text:
+        log.info("No new entries since %s — nothing to reflect on.", cutoff)
+        return
+
+    log.info(
+        "Processing %d characters of new entries (cutoff: %s).",
+        len(doc_text),
+        cutoff or "none — first run",
+    )
 
     reflection = generate_reflection(doc_text)
 

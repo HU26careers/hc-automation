@@ -1,9 +1,21 @@
 # HC Automation — Weekly Reflection Generator
 
-Reads Eleonora's notes from a Google Doc, generates a coached reflection via Claude,
+Reads Eleonora's notes from a Google Doc, generates a coached reflection via Claude (claude-sonnet-4-6),
 and saves the result as a new Google Doc in her Drive folder.
 
 **Schedule:** every Tuesday & Friday at 07:00 JST
+
+---
+
+## How it works
+
+Each run:
+1. Reads the ideas Google Doc (`1yGWRgFkPomxdggV_mhqTDX7yP-roYvFpDJcayFi3gaA`)
+2. Scans the reflections folder for the most recent `Reflection — …` doc and notes its date
+3. Filters the ideas doc to **only entries added after that date** (entries start with a `MM.DD` header line, e.g. `05.21`)
+4. If no previous reflection exists, all entries are processed
+5. Calls Claude to generate a structured coaching reflection
+6. Saves the output as `Reflection — [Month Day, Year]` in the Drive folder
 
 ---
 
@@ -17,7 +29,7 @@ pip3 install -r requirements.txt
 ### 2. Set your Anthropic API key
 ```bash
 cp .env.example .env
-# Edit .env and add your key:
+# Edit .env and paste your key:
 #   ANTHROPIC_API_KEY=sk-ant-...
 ```
 
@@ -37,15 +49,22 @@ python3 setup_oauth.py
 This opens a browser window (or shows a URL to visit on headless servers).
 After you approve access, `token.json` is saved and all future runs use it automatically.
 
-### 4. Run a test
+### 4. Run the test
+
+**Demo mode** (no Google credentials needed — uses built-in sample text):
 ```bash
-python3 reflection_job.py
+python3 run_test.py --demo
 ```
 
-Add `--dry-run` to see the reflection without creating a Google Doc:
+This simulates a cutoff of 05.20, so only the 05.21 and 05.23 demo entries are sent to Claude.
+Add `--no-filter` to send all entries regardless of date.
+
+**Real mode** (reads your actual Google Doc + applies live date filter):
 ```bash
-python3 reflection_job.py --dry-run
+python3 run_test.py
 ```
+
+No Google Doc is created in either case — test output is printed to stdout.
 
 ### 5. Install the cron job
 ```bash
@@ -64,8 +83,10 @@ bash cron_setup.sh --remove
 | File | Purpose |
 |------|---------|
 | `reflection_job.py` | Main job — runs the full pipeline |
+| `entry_filter.py` | Date-based entry filtering (no Google dependency) |
 | `setup_oauth.py` | One-time Google OAuth setup |
 | `cron_setup.sh` | Installs / removes the cron job |
+| `run_test.py` | Test runner — prints reflection without creating a doc |
 | `requirements.txt` | Python dependencies |
 | `.env` | Your secrets (not committed) |
 | `token.json` | Google OAuth token (not committed) |
@@ -74,7 +95,7 @@ bash cron_setup.sh --remove
 
 ---
 
-## Notes on scheduling
+## Scheduling notes
 
 The cron job runs at **22:00 UTC Monday & Thursday**, which is **07:00 JST Tuesday & Friday**.
 
